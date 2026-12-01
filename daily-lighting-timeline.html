@@ -67,7 +67,10 @@ body.ed-open #strip,body.ed-open .legend,body.ed-open #sched{margin-right:412px}
 #m th.sh.warn .tm::after{content:" !";color:var(--warn)}
 #m .sel{box-shadow:inset 0 0 0 2px var(--acc)}
 #m td.c{cursor:pointer;position:relative}
-#m td.pon::before,#m td.poff::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px}
+#m td.pon::before,#m td.poff::before{content:"";position:absolute;top:0;bottom:0;width:4px}
+#m td.pon::before{left:0}
+#m td.poff::before{right:0}
+#m .sy{font-size:1.1em;line-height:1;margin:0 1px}
 #m td.pon::before{background:#639922}
 #m td.poff::before{background:#5f5e5a}
 @media (prefers-color-scheme:dark){#m td.pon::before{background:#97c459}#m td.poff::before{background:#b4b2a9}}
@@ -165,8 +168,10 @@ const clampL = v => Math.max(1, Math.min(100, Math.round(+v || 1)));
 const uid = () => 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 const PW = [['', 'Leave as is'], ['on', 'Turn on'], ['off', 'Turn off']];
-const LV = [['', 'No level change'], ['set', 'Set to'], ['atLeast', 'Raise to at least'], ['atMost', 'Dim to at most']];
-const SYM = {set: '', atLeast: '≥', atMost: '≤'};
+const LV = [['', 'No level change'], ['set', 'Set to'], ['atLeast', 'Raise to (if dimmer)'], ['atMost', 'Dim to (if brighter)']];
+// Raise marks go before the number and point up; dim marks go after it and point down.
+const SYM = {set: '', atLeast: '▴', atMost: '▾'};
+const LV_TEXT = {set: v => 'set to ' + v + '%', atLeast: v => 'raise to ' + v + '% if dimmer', atMost: v => 'dim to ' + v + '% if brighter'};
 const BON = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.2a4.6 4.6 0 0 0-2.7 8.3c.5.4.7.8.7 1.3V12h4v-1.2c0-.5.2-.9.7-1.3A4.6 4.6 0 0 0 8 1.2z" fill="currentColor"/><rect x="6" y="12.8" width="4" height="1.8" rx=".7" fill="currentColor"/></svg>';
 const BOFF = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.7a4.1 4.1 0 0 0-2.4 7.4c.5.4.9.9.9 1.6v.8h3v-.8c0-.7.4-1.2.9-1.6A4.1 4.1 0 0 0 8 1.7z" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="6" y="12.8" width="4" height="1.8" rx=".7" fill="currentColor"/><path d="M2 2l12 12" stroke="currentColor" stroke-width="1.4"/></svg>';
 
@@ -183,6 +188,13 @@ function col(l, alpha) {
   return alpha ? 'rgba(' + c.join(',') + ',' + alpha + ')' : 'rgb(' + c.join(',') + ')';
 }
 const ink = l => l >= 40 ? '#412402' : '#faeeda';
+// Shades use their own scale by position: slate (closed) to sky blue (open).
+function shCol(p, alpha) {
+  const f = Math.max(0, Math.min(100, +p || 0)) / 100, a = [46, 56, 72], b = [176, 214, 242];
+  const c = a.map((x, j) => Math.round(x + (b[j] - x) * f));
+  return alpha ? 'rgba(' + c.join(',') + ',' + alpha + ')' : 'rgb(' + c.join(',') + ')';
+}
+const shInk = p => p >= 55 ? '#10283c' : '#e3eef8';
 // Off (or expected off) with a known next-on level: the level color under dark stripes.
 // withInk also sets a readable text color for cells that show a rule.
 function offBg(lv, alpha, withInk) {
@@ -337,10 +349,25 @@ const slotById = id => C().slots.find(s => s.id === id);
 const lightById = id => LIGHTS.find(l => l.id === String(id));
 // On/off switches (not dimmers) only take power rules.
 const isSw = l => !!l && l.kind === 'switch';
+const isSh = l => !!l && l.kind === 'shade';
+// Shades take one action: Leave as is, Open, Close, or a position rule.
+// Stored like lights: Open/Close as power "on"/"off", positions as level rules.
+const SH = [['', 'Leave as is'], ['open', 'Open'], ['close', 'Close'], ['set', 'Set to'], ['atLeast', 'Open to (if more closed)'], ['atMost', 'Close to (if more open)']];
+const shAct = r => r.power === 'on' ? 'open' : r.power === 'off' ? 'close' : r.level || '';
+function setShAct(r, v, lid) {
+  r.power = v === 'open' ? 'on' : v === 'close' ? 'off' : '';
+  r.level = ['set', 'atLeast', 'atMost'].includes(v) ? v : '';
+  r.value = r.level ? (r.value || defaultLevel(lid)) : null;
+}
+// Swatch color for a rule value on this device.
+const vCol = (l, v) => isSh(l) ? shCol(v) : col(v);
 const newRule = id => isSw(lightById(id)) ? {power: 'on', level: '', value: null} : {power: '', level: 'set', value: defaultLevel(id)};
 // A rule adapted to a device: switches drop the level part; returns null if nothing is left.
-function fitRule(id, r) {
-  if (!isSw(lightById(id))) return {...r};
+// Shade rules only copy to shades, and light or switch rules never copy to shades.
+function fitRule(id, r, srcId) {
+  const d = lightById(id), src = lightById(srcId);
+  if (isSh(d) !== isSh(src)) return null;
+  if (!isSw(d)) return {...r};
   return r.power ? {power: r.power, level: '', value: null} : null;
 }
 const T = s => s.timing === 'fixed' ? hm(s.time) : (s.timing === 'sunrise' ? SUN.sr : SUN.ss) + (+s.offset || 0);
@@ -365,13 +392,26 @@ function shortName(l) {
   if (r && r !== 'Unassigned' && l.name.toLowerCase().startsWith(r.toLowerCase() + ' ')) return l.name.slice(r.length + 1);
   return l.name;
 }
-const ruleHTML = r => (r.power === 'on' ? BON : r.power === 'off' ? BOFF : '') + (r.level ? SYM[r.level] + r.value : '');
-function ruleText(r) {
+function ruleHTML(r) {
+  let v = '';
+  if (r.level === 'atLeast') v = '<span class="sy">' + SYM.atLeast + '</span>' + r.value;
+  else if (r.level === 'atMost') v = r.value + '<span class="sy">' + SYM.atMost + '</span>';
+  else if (r.level) v = String(r.value);
+  // The turn-off icon sits on the right, next to its bar.
+  return (r.power === 'on' ? BON : '') + v + (r.power === 'off' ? BOFF : '');
+}
+function ruleText(r, dev) {
+  if (isSh(dev)) {
+    if (r.power === 'on') return 'Open';
+    if (r.power === 'off') return 'Close';
+    return r.level ? {set: 'Set to ' + r.value + '% open', atLeast: 'Open to ' + r.value + '% if more closed', atMost: 'Close to ' + r.value + '% if more open'}[r.level] : 'No change';
+  }
   const p = r.power === 'on' ? 'Turn on' : r.power === 'off' ? 'Turn off' : '';
-  const l = r.level ? LV.find(x => x[0] === r.level)[1].toLowerCase() + ' ' + r.value + '%' : '';
+  const l = r.level ? LV_TEXT[r.level](r.value) : '';
   return [p, l].filter(Boolean).join(', ') || 'No change';
 }
 function liveText(l) {
+  if (isSh(l)) return (l.level === 0 || l.sw === 'closed' ? 'Closed' : l.level === 100 || l.sw === 'open' ? 'Open' : (l.level ?? '?') + '% open') + ' · shade';
   if (isSw(l)) return (l.sw === 'on' ? 'On' : 'Off') + ' · on/off switch';
   let t = l.sw === 'on' ? 'On at ' + (l.level ?? '?') + '%' : 'Off';
   if (l.staged != null) t += ' · pre-staged ' + l.staged + '%';
@@ -379,7 +419,9 @@ function liveText(l) {
   if (l.pending != null) t += ' · ' + l.pending + '% waiting for next turn-on';
   return t;
 }
-const chip = l => isSw(l) ? '<span class="chip' + (l.sw === 'on' ? ' son">on' : ' off">off') + '</span>' : l.sw === 'on'
+const chip = l => isSh(l) ? (l.level === 0 || l.sw === 'closed' ? '<span class="chip off">closed</span>'
+  : '<span class="chip" style="background:' + shCol(l.level ?? 100) + ';color:' + shInk(l.level ?? 100) + '">' + (l.level == null ? 'open' : l.level + '%') + '</span>')
+  : isSw(l) ? '<span class="chip' + (l.sw === 'on' ? ' son">on' : ' off">off') + '</span>' : l.sw === 'on'
   ? '<span class="chip" style="background:' + col(l.level || 1) + ';color:' + ink(l.level || 1) + '">' + (l.level ?? '?') + '%</span>'
   : '<span class="chip off">off</span>';
 // Timeslots sharing a minute that also share a light.
@@ -467,6 +509,7 @@ function render() {
  * rules are left unshaded: their state depends on people, not the timeline.
  */
 function rowCells(l, ss, sel) {
+  if (isSh(l)) return shadeCells(l, ss, sel);
   const rules = ss.map(s => s.rules[l.id]);
   const hasPower = rules.some(r => r && r.power);
   let st = null, lv = null;
@@ -475,6 +518,7 @@ function rowCells(l, ss, sel) {
   ss.forEach((s, i) => {
     const r = rules[i], selc = sel.type === 'cell' && sel.sid === s.id && sel.lid === l.id ? ' sel' : '';
     const d = ' data-s="' + s.id + '" data-l="' + l.id + '"';
+    const was = st;
     if (r && r.level) lv = r.value;
     if (r && r.power) st = r.power;
     if (!r) {
@@ -484,7 +528,15 @@ function rowCells(l, ss, sel) {
       return;
     }
     const pc = r.power === 'on' ? ' pon' : r.power === 'off' ? ' poff' : '';
-    let title = ruleText(r);
+    let title = ruleText(r, l);
+    // A turn-off cell ends an "on" stretch, so it stays shaded as on and its
+    // right-hand bar closes the stretch the turn-on bar opened.
+    if (r.power === 'off' && was === 'on') {
+      const v = r.level ? r.value : lv;
+      const bg = v ? (r.level ? col(v) + ';color:' + ink(v) : col(v, .6)) : 'var(--acc-bg)';
+      h += '<td class="c' + pc + selc + '"' + d + ' title="' + esc(title) + '" style="background:' + bg + '">' + ruleHTML(r) + '</td>';
+      return;
+    }
     if (r.power === 'off' || !r.level || (st === 'off' && !r.power)) {
       if (st === 'off' && !r.power) title += ' (expected off, so this only pre-stages)';
       let bg = '', cls = r.power === 'on' ? '' : ' hz';
@@ -494,6 +546,35 @@ function rowCells(l, ss, sel) {
     } else {
       h += '<td class="c' + pc + selc + '"' + d + ' title="' + esc(title) + '" style="background:' + col(r.value) + ';color:' + ink(r.value) + '">' + ruleHTML(r) + '</td>';
     }
+  });
+  return h;
+}
+
+/**
+ * Shade rows: cells with a rule show the resulting position in blue; between
+ * timeslots the last known position carries over, faded, and closed carries
+ * stripes. Rows with no rules stay blank.
+ */
+function shadeCells(l, ss, sel) {
+  const rules = ss.map(s => s.rules[l.id]);
+  const step = (p, r) => r.power === 'on' ? 100 : r.power === 'off' ? 0
+    : r.level === 'set' || p == null ? r.value : r.level === 'atLeast' ? Math.max(p, r.value) : Math.min(p, r.value);
+  let pos = null;
+  rules.forEach(r => { if (r && (r.power || r.level)) pos = step(pos, r); });
+  let h = '';
+  ss.forEach((s, i) => {
+    const r = rules[i], selc = sel.type === 'cell' && sel.sid === s.id && sel.lid === l.id ? ' sel' : '';
+    const d = ' data-s="' + s.id + '" data-l="' + l.id + '"';
+    if (!r) {
+      if (pos == null) h += '<td class="c e' + selc + '"' + d + '></td>';
+      else if (pos === 0) h += '<td class="c e hz' + selc + '"' + d + ' title="Expected closed (from the rules)"></td>';
+      else h += '<td class="c e' + selc + '"' + d + ' title="Expected ' + pos + '% open (from the rules)" style="background:' + shCol(pos, .55) + '"></td>';
+      return;
+    }
+    pos = step(pos, r);
+    const txt = r.power === 'on' ? 'Open' : r.power === 'off' ? 'Close' : ruleHTML(r);
+    const sty = pos === 0 ? '' : ' style="background:' + shCol(pos) + ';color:' + shInk(pos) + '"';
+    h += '<td class="c' + (pos === 0 ? ' hz' : '') + selc + '"' + d + ' title="' + esc(ruleText(r, l)) + '"' + sty + '>' + txt + '</td>';
   });
   return h;
 }
@@ -677,8 +758,9 @@ function renderSlotEditor(root, e) {
   rooms().forEach(([rn, ls]) => ls.forEach(l => {
     const r = s.rules[l.id]; if (!r) return;
     rows += '<tr data-l="' + l.id + '"><td><div class="rn">' + esc(rn) + '</div>' + esc(shortName(l)) + '</td>'
-      + '<td><select data-r="power" aria-label="Power">' + opt(PW, r.power) + '</select>' + (isSw(l) ? '' : '<br><select data-r="level" aria-label="Level rule">' + opt(LV, r.level) + '</select>') + '</td>'
-      + '<td>' + (r.level ? '<input type="number" min="1" max="100" data-r="value" value="' + r.value + '" aria-label="Level percent"> <span class="sw" style="background:' + col(r.value) + '"></span>' : '') + '</td>'
+      + '<td>' + (isSh(l) ? '<select data-r="level" data-sh aria-label="Shade">' + opt(SH, shAct(r)) + '</select>'
+        : '<select data-r="power" aria-label="Power">' + opt(PW, r.power) + '</select>' + (isSw(l) ? '' : '<br><select data-r="level" aria-label="Level rule">' + opt(LV, r.level) + '</select>')) + '</td>'
+      + '<td>' + (r.level ? '<input type="number" min="1" max="100" data-r="value" value="' + r.value + '" aria-label="' + (isSh(l) ? 'Percent open' : 'Level percent') + '"> <span class="sw" style="background:' + vCol(l, r.value) + '"></span>' : '') + '</td>'
       + '<td><button data-rm="' + l.id + '" tabindex="-1" aria-label="Remove ' + esc(l.name) + '" title="Remove from this timeslot">×</button></td></tr>';
   }));
   let add = '<option value="">Add lights…</option>';
@@ -699,15 +781,17 @@ function renderSlotEditor(root, e) {
   bindTiming(root, s, mut);
   root.querySelectorAll('tr[data-l]').forEach(tr => {
     const lid = tr.dataset.l, r = s.rules[lid];
-    tr.querySelector('[data-r="power"]').addEventListener('change', ev => mut(() => { r.power = ev.target.value; normalize(s, lid); }));
+    const psel = tr.querySelector('[data-r="power"]');
+    if (psel) psel.addEventListener('change', ev => mut(() => { r.power = ev.target.value; normalize(s, lid); }));
     const lsel = tr.querySelector('[data-r="level"]');
-    if (lsel) lsel.addEventListener('change', ev => mut(() => { r.level = ev.target.value; r.value = r.level ? (r.value || defaultLevel(lid)) : null; normalize(s, lid); }));
+    if (lsel && lsel.hasAttribute('data-sh')) lsel.addEventListener('change', ev => mut(() => { setShAct(r, ev.target.value, lid); normalize(s, lid); }));
+    else if (lsel) lsel.addEventListener('change', ev => mut(() => { r.level = ev.target.value; r.value = r.level ? (r.value || defaultLevel(lid)) : null; normalize(s, lid); }));
     const v = tr.querySelector('[data-r="value"]');
     // Level numbers update in place (no redraw), so typing and tabbing down the column never races a re-render.
     if (v) v.addEventListener('change', () => {
       edit(() => r.value = clampL(v.value), {keepEditor: true});
       v.value = r.value;
-      const sw = tr.querySelector('.sw'); if (sw) sw.style.background = col(r.value);
+      const sw = tr.querySelector('.sw'); if (sw) sw.style.background = vCol(lightById(lid), r.value);
     });
   });
   root.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', () => mut(() => delete s.rules[b.dataset.rm])));
@@ -756,7 +840,7 @@ function bindCommon(root, s) {
 
 // A rule with neither power nor level does nothing, so it's removed.
 function normalize(s, lid) { const r = s.rules[lid]; if (r && !r.power && !r.level) delete s.rules[lid]; }
-function defaultLevel(lid) { const l = lightById(lid); return l && l.sw === 'on' && l.level ? clampL(l.level) : 50; }
+function defaultLevel(lid) { const l = lightById(lid); if (isSh(l)) return l.level ? clampL(l.level) : 50; return l && l.sw === 'on' && l.level ? clampL(l.level) : 50; }
 
 function renderCellEditor(root, e) {
   const s = slotById(e.sid), l = lightById(e.lid);
@@ -766,28 +850,32 @@ function renderCellEditor(root, e) {
   e.draft = draft;
   const day = sorted().map(o => {
     const rr = o.rules[l.id]; if (!rr) return '';
-    return '<li data-go="' + o.id + '" class="' + (o.id === s.id ? 'here' : '') + '"><span class="t">' + fmtS(T(o)) + '</span><span style="flex:1">' + esc(o.label || 'Untitled') + '</span><span>' + (rr.level ? '<span class="sw" style="background:' + col(rr.value) + '"></span> ' : '') + esc(ruleText(rr)) + '</span></li>';
+    return '<li data-go="' + o.id + '" class="' + (o.id === s.id ? 'here' : '') + '"><span class="t">' + fmtS(T(o)) + '</span><span style="flex:1">' + esc(o.label || 'Untitled') + '</span><span>' + (rr.level ? '<span class="sw" style="background:' + vCol(l, rr.value) + '"></span> ' : '') + esc(ruleText(rr, l)) + '</span></li>';
   }).join('');
   let cl = '';
   rooms().forEach(([rn, ls]) => {
     const o = ls.filter(x => x.id !== l.id); if (!o.length) return;
-    cl += '<div class="g"><label><input type="checkbox" data-room="' + esc(rn) + '"> ' + esc(rn) + '</label><div>' + o.map(x => '<label><input type="checkbox" value="' + x.id + '" data-in="' + esc(rn) + '"> ' + esc(shortName(x)) + (s.rules[x.id] ? ' <span class="note">(' + esc(ruleText(s.rules[x.id])) + ')</span>' : '') + '</label>').join('') + '</div></div>';
+    cl += '<div class="g"><label><input type="checkbox" data-room="' + esc(rn) + '"> ' + esc(rn) + '</label><div>' + o.map(x => '<label><input type="checkbox" value="' + x.id + '" data-in="' + esc(rn) + '"> ' + esc(shortName(x)) + (s.rules[x.id] ? ' <span class="note">(' + esc(ruleText(s.rules[x.id], x)) + ')</span>' : '') + '</label>').join('') + '</div></div>';
   });
   root.innerHTML = head(esc(l.name), esc(l.room) + ' · ' + esc(fmt(T(s)) + ' ' + (s.label || '')))
     + '<div class="row note">Right now: ' + chip(l) + ' ' + esc(liveText(l)) + '</div>'
     + (r ? '' : '<div class="warnbox">This light isn\'t in this timeslot yet.</div>')
-    + '<div class="row"><label class="f">Power<select data-d="power">' + opt(PW, draft.power) + '</select></label>' + (isSw(l) ? '<span class="note">On/off switch: no level</span>' : '<label class="f">Level<select data-d="level">' + opt(LV, draft.level) + '</select></label>') + '</div>'
-    + (draft.level ? '<div class="row"><input type="range" min="1" max="100" step="1" data-d="range" value="' + draft.value + '" style="flex:1"><input type="number" min="1" max="100" data-d="value" value="' + draft.value + '" aria-label="Level percent"><span class="sw" data-sw style="background:' + col(draft.value) + '"></span></div>' : '')
+    + '<div class="row">' + (isSh(l) ? '<label class="f">Shade<select data-d="sh">' + opt(SH, shAct(draft)) + '</select></label><span class="note">Percent open: 100 is fully open</span>'
+      : '<label class="f">Power<select data-d="power">' + opt(PW, draft.power) + '</select></label>' + (isSw(l) ? '<span class="note">On/off switch: no level</span>' : '<label class="f">Level<select data-d="level">' + opt(LV, draft.level) + '</select></label>')) + '</div>'
+    + (draft.level ? '<div class="row"><input type="range" min="1" max="100" step="1" data-d="range" value="' + draft.value + '" style="flex:1"><input type="number" min="1" max="100" data-d="value" value="' + draft.value + '" aria-label="' + (isSh(l) ? 'Percent open' : 'Level percent') + '"><span class="sw" data-sw style="background:' + vCol(l, draft.value) + '"></span></div>' : '')
     + (!draft.power && !draft.level ? '<p class="note">With no power or level change this rule does nothing.</p>' : '')
     + '<div class="row">' + (r ? '<button class="danger" data-x="rm">Remove from timeslot</button>' : '<button class="primary" data-x="add">Add to this timeslot</button>') + '<button data-x="slot">Edit whole timeslot</button></div>'
     + '<h3>This light\'s day</h3>' + (day ? '<ul class="day">' + day + '</ul>' : '<p class="note">Not in any timeslot yet.</p>')
     + '<h3>Copy this rule to other lights at ' + fmtS(T(s)) + '</h3><div class="cl">' + cl + '</div><div class="row"><button data-x="copy">Copy to selected</button></div>';
   const commit = (key, keep) => { if (s.rules[l.id]) edit(() => { s.rules[l.id] = {...draft}; normalize(s, l.id); }, {key, keepEditor: keep}); };
-  root.querySelector('[data-d="power"]').addEventListener('change', ev => { draft.power = ev.target.value; commit(); redrawEditor(); });
+  const dp = root.querySelector('[data-d="power"]');
+  if (dp) dp.addEventListener('change', ev => { draft.power = ev.target.value; commit(); redrawEditor(); });
+  const dsh = root.querySelector('[data-d="sh"]');
+  if (dsh) dsh.addEventListener('change', ev => { setShAct(draft, ev.target.value, l.id); commit(); redrawEditor(); });
   const dl = root.querySelector('[data-d="level"]');
   if (dl) dl.addEventListener('change', ev => { draft.level = ev.target.value; if (draft.level && !draft.value) draft.value = defaultLevel(l.id); if (!draft.level) draft.value = null; commit(); redrawEditor(); });
   const rg = root.querySelector('[data-d="range"]'), nb = root.querySelector('[data-d="value"]'), sw = root.querySelector('[data-sw]');
-  const setV = (v, from) => { draft.value = clampL(v); if (from !== rg && rg) rg.value = draft.value; if (from !== nb && nb) nb.value = draft.value; if (sw) sw.style.background = col(draft.value); };
+  const setV = (v, from) => { draft.value = clampL(v); if (from !== rg && rg) rg.value = draft.value; if (from !== nb && nb) nb.value = draft.value; if (sw) sw.style.background = vCol(l, draft.value); };
   if (rg) rg.addEventListener('input', () => { setV(rg.value, rg); commit('range:' + s.id + ':' + l.id, true); });
   if (nb) nb.addEventListener('change', () => { setV(nb.value, nb); commit('range:' + s.id + ':' + l.id, true); });
   const rm = root.querySelector('[data-x="rm"]');
@@ -801,8 +889,8 @@ function renderCellEditor(root, e) {
     if (!ids.length) return toast('Select lights to copy to');
     if (!draft.power && !draft.level) return toast('This rule does nothing yet');
     let n = 0, skipped = 0;
-    edit(() => { s.rules[l.id] = {...draft}; ids.forEach(id => { const f = fitRule(id, draft); if (f) { s.rules[id] = f; n++; } else skipped++; }); });
-    toast('Copied to ' + n + ' light' + (n === 1 ? '' : 's') + (skipped ? '; skipped ' + skipped + ' on/off switch' + (skipped > 1 ? 'es' : '') + ' (no power change to copy)' : ''));
+    edit(() => { s.rules[l.id] = {...draft}; ids.forEach(id => { const f = fitRule(id, draft, l.id); if (f) { s.rules[id] = f; n++; } else skipped++; }); });
+    toast('Copied to ' + n + ' device' + (n === 1 ? '' : 's') + (skipped ? '; skipped ' + skipped + ' that can\'t take this rule (shades only take shade rules; switches need a power change)' : ''));
   });
   root.querySelectorAll('[data-go]').forEach(li => li.addEventListener('click', () => openEditor({type: 'cell', sid: li.dataset.go, lid: l.id})));
   root.querySelector('[data-x="close"]').addEventListener('click', closeEditor);
@@ -819,7 +907,8 @@ function renderNewEditor(root, e) {
   let title = 'New empty timeslot', extra = '';
   if (e.kind === 'light') {
     title = 'New timeslot for ' + esc(l.name);
-    extra = '<div class="row"><label class="f">Power<select data-n="power">' + opt(PW, e.rule.power) + '</select></label>' + (isSw(l) ? '' : '<label class="f">Level<select data-n="level">' + opt(LV, e.rule.level) + '</select></label>')
+    extra = '<div class="row">' + (isSh(l) ? '<label class="f">Shade<select data-n="sh">' + opt(SH, shAct(e.rule)) + '</select></label>'
+      : '<label class="f">Power<select data-n="power">' + opt(PW, e.rule.power) + '</select></label>' + (isSw(l) ? '' : '<label class="f">Level<select data-n="level">' + opt(LV, e.rule.level) + '</select></label>'))
       + (e.rule.level ? '<label class="f">Percent<input type="number" min="1" max="100" data-n="value" value="' + e.rule.value + '"></label>' : '') + '</div>';
   } else if (e.kind === 'current') {
     title = 'New timeslot from current levels';
@@ -828,7 +917,7 @@ function renderNewEditor(root, e) {
       cl += '<div class="g"><label><input type="checkbox" data-room="' + esc(rn) + '"' + (rn === 'Unassigned' ? '' : ' checked') + '> ' + esc(rn) + '</label><div>'
         + ls.map(x => '<label><input type="checkbox" value="' + x.id + '" data-in="' + esc(rn) + '"' + (rn === 'Unassigned' ? '' : ' checked') + '> ' + chip(x) + ' ' + esc(shortName(x)) + '</label>').join('') + '</div></div>';
     });
-    extra = '<h3>Lights that are on now</h3><div class="row"><select data-c="onPower">' + opt([['on', 'Turn on'], ['', 'Leave as is']], e.cur.onPower) + '</select><select data-c="onLevel">' + opt([['set', 'Set to their current level'], ['atLeast', 'Raise to at least current level'], ['atMost', 'Dim to at most current level'], ['', 'No level change']], e.cur.onLevel) + '</select></div>'
+    extra = '<h3>Lights that are on now</h3><div class="row"><select data-c="onPower">' + opt([['on', 'Turn on'], ['', 'Leave as is']], e.cur.onPower) + '</select><select data-c="onLevel">' + opt([['set', 'Set to their current level'], ['atLeast', 'Raise to current level (if dimmer)'], ['atMost', 'Dim to current level (if brighter)'], ['', 'No level change']], e.cur.onLevel) + '</select></div>'
       + '<h3>Lights that are off now</h3><div class="row"><select data-c="offPower">' + opt([['off', 'Turn off'], ['', 'Leave as is (skip)']], e.cur.offPower) + '</select></div>'
       + '<h3>Include</h3><div class="cl">' + cl + '</div>';
   }
@@ -839,9 +928,9 @@ function renderNewEditor(root, e) {
   const redraw = fn => { fn(); redrawEditor(); };
   bindTiming(root, s, redraw);
   root.querySelector('[data-n="label"]').addEventListener('input', ev => s.label = ev.target.value.slice(0, 60));
-  root.querySelectorAll('[data-n="power"],[data-n="level"],[data-n="value"]').forEach(el => el.addEventListener('change', () => redraw(() => {
+  root.querySelectorAll('[data-n="power"],[data-n="level"],[data-n="value"],[data-n="sh"]').forEach(el => el.addEventListener('change', () => redraw(() => {
     const f = el.dataset.n;
-    if (f === 'value') e.rule.value = clampL(el.value); else e.rule[f] = el.value;
+    if (f === 'value') e.rule.value = clampL(el.value); else if (f === 'sh') setShAct(e.rule, el.value, e.lid); else e.rule[f] = el.value;
     if (e.rule.level && !e.rule.value) e.rule.value = defaultLevel(e.lid);
   })));
   root.querySelectorAll('[data-c]').forEach(el => el.addEventListener('change', () => e.cur[el.dataset.c] = el.value));
@@ -859,7 +948,10 @@ function renderNewEditor(root, e) {
     } else if (e.kind === 'current') {
       [...root.querySelectorAll('input[data-in]:checked')].forEach(x => {
         const lt = lightById(x.value);
-        if (lt.sw === 'on' && isSw(lt)) {
+        if (isSh(lt)) {
+          if (lt.level === 0 || lt.sw === 'closed') { if (e.cur.offPower) s.rules[lt.id] = {power: 'off', level: '', value: null}; }
+          else s.rules[lt.id] = lt.level == null || lt.level >= 100 ? {power: 'on', level: '', value: null} : {power: '', level: 'set', value: clampL(lt.level)};
+        } else if (lt.sw === 'on' && isSw(lt)) {
           if (e.cur.onPower) s.rules[lt.id] = {power: 'on', level: '', value: null};
         } else if (lt.sw === 'on') {
           if (e.cur.onPower || e.cur.onLevel) s.rules[lt.id] = {power: e.cur.onPower, level: e.cur.onLevel, value: e.cur.onLevel ? clampL(lt.level || 1) : null};
@@ -964,9 +1056,9 @@ function toast(msg) { const t = $('toast'); t.textContent = msg; t.className = '
 
 // ---------- init ----------
 $('bar').style.background = 'linear-gradient(90deg,' + [1, 10, 25, 45, 70, 100].map(col).join(',') + ')';
-$('legendIcons').innerHTML = '<span class="mk" style="border-left:4px solid #639922"></span>turns on &nbsp; <span class="mk" style="border-left:4px solid #8a8882"></span>turns off &nbsp; '
+$('legendIcons').innerHTML = '<span class="mk" style="background:linear-gradient(90deg,' + shCol(0) + ',' + shCol(100) + ')"></span>shades: closed to open &nbsp; <span class="mk" style="border-left:4px solid #639922"></span>turns on &nbsp; <span class="mk" style="border-right:4px solid #8a8882"></span>turns off &nbsp; '
   + '<span class="mk" style="background:' + col(60, .6) + '"></span>expected on &nbsp; <span class="mk" style="background:repeating-linear-gradient(135deg,rgba(0,0,0,.5) 0 2px,transparent 2px 5px),' + col(60, .6) + '"></span>expected off (stripes over its next-on level) &nbsp; '
-  + '50 set to &nbsp; ≥ raise to at least &nbsp; ≤ dim to at most &nbsp; <span style="color:var(--acc)">now</span> = rules in effect';
+  + '50 set to &nbsp; ▴25 raise to (if dimmer) &nbsp; 30▾ dim to (if brighter) &nbsp; <span style="color:var(--acc)">now</span> = rules in effect';
 if (MOCK) $('exportLink').style.display = 'none';
 else $('exportLink').href = 'timeline?access_token=' + encodeURIComponent(TOKEN);
 load();

@@ -20,6 +20,7 @@
  * Updated 2026-11-24: Schedules - several timelines, each used on chosen days of the week.
  *                     A day runs from 4 AM to 4 AM, so late-night timeslots belong to the evening before.
  * Updated 2026-11-24: On/off switches (non-dimmers) can be scheduled too, with power rules only.
+ * Updated 2026-11-24: Window shades: open, close, or set/open to/close to a position.
  */
 import groovy.json.JsonOutput
 import groovy.transform.Field
@@ -98,6 +99,9 @@ def mainPage() {
             input "switches", "capability.switch", title: "On/off switches this app can control",
                   description: "Plain switches and plugs get Turn on / Turn off rules only. A dimmer picked here and above is treated as a dimmer.",
                   multiple: true, required: false, submitOnChange: true
+            input "shades", "capability.windowShade", title: "Window shades this app can control",
+                  description: "Shades get Open, Close, or a position: set to, open to (if more closed), or close to (if more open).",
+                  multiple: true, required: false, submitOnChange: true
         }
         section("Advanced", hideable: true, hidden: true) {
             paragraph "The visual editor is served from the File Manager file <code>${HTML_FILE}</code>."
@@ -159,7 +163,7 @@ private String timelineUrl() {
 private String summaryText() {
     int nSched = schedules().size()
     Map today = scheduleForDow(serviceDow(new Date()))
-    String text = "${nSched} schedule${nSched == 1 ? '' : 's'}, ${(settings.lights ?: []).size()} dimmers and ${switchDevices().size()} switches selected. " +
+    String text = "${nSched} schedule${nSched == 1 ? '' : 's'}, ${(settings.lights ?: []).size()} dimmers, ${switchDevices().size()} switches and ${shadeDevices().size()} shades selected. " +
                   "Today: <b>${today ? today.name : 'no schedule'}</b>."
     Map next = nextUpcoming()
     if (next) text += " Next: <b>${next.when.format('h:mm a', tz())}</b> ${next.slot.label ?: ''}" +
@@ -370,15 +374,17 @@ def executeSlot(data) {
 private void applySlot(Map slot, boolean levelsOnly) {
     Map byId = lightsById()
     Map swById = switchDevices().collectEntries { [(it.id.toString()): it] }
+    Map shById = shadeDevices().collectEntries { [(it.id.toString()): it] }
     (slot.rules ?: [:]).each { String devId, Map rule ->
-        def light = byId[devId] ?: swById[devId]
+        def light = byId[devId] ?: swById[devId] ?: shById[devId]
         if (!light) {
             logDebug "Device ${devId} is no longer selected. Skipping."
             return
         }
         try {
             if (byId[devId]) applyRule(light, rule, levelsOnly)
-            else applySwitchRule(light, rule, levelsOnly)
+            else if (swById[devId]) applySwitchRule(light, rule, levelsOnly)
+            else applyShadeRule(light, rule, levelsOnly)
         } catch (Exception e) {
             log.warn "Error applying [${slot.label}] to ${light.displayName}: ${e.message}"
         }
@@ -458,6 +464,36 @@ private void applySwitchRule(dev, Map rule, boolean levelsOnly) {
         log.info "Turning off ${dev.displayName}"
         dev.off()
     }
+}
+
+/**
+ * Shades: Open, Close, or a position rule (power "on"/"off" or a level mode;
+ * position 0 = closed, 100 = open). "atLeast" opens to the value only if the
+ * shade is more closed; "atMost" closes to it only if the shade is more open.
+ * Catch-up after a restart (levels only) leaves shades alone, so they never
+ * move at an unexpected time.
+ */
+private void applyShadeRule(dev, Map rule, boolean levelsOnly) {
+    if (levelsOnly) return
+    String st = dev.currentValue("windowShade")?.toString()
+    Integer pos = toInt(dev.currentValue("position"))
+    if (rule.power == "on") {
+        if (st != "open" || (pos != null && pos < 100)) { log.info "Opening ${dev.displayName}"; dev.open() }
+        return
+    }
+    if (rule.power == "off") {
+        if (st != "closed" || (pos != null && pos > 0)) { log.info "Closing ${dev.displayName}"; dev.close() }
+        return
+    }
+    String mode = rule.level ?: ""
+    if (!mode) return
+    Integer value = clampLevel(toInt(rule.value))
+    Integer target = value
+    if (pos != null && mode == "atLeast") target = Math.max(pos, value)
+    else if (pos != null && mode == "atMost") target = Math.min(pos, value)
+    if (pos == target) return
+    log.info "Moving ${dev.displayName} to ${target}% open"
+    dev.setPosition(target)
 }
 
 private Integer adjustLevel(String mode, Integer base, Integer value) {
@@ -633,6 +669,10 @@ private List lightsPayload() {
         String id = d.id.toString()
         [id: id, name: d.displayName, room: rooms[id] ?: "Unassigned", kind: "switch", sw: d.currentValue("switch"),
          level: null, staged: null, canPrestage: false, pending: null]
+    } + shadeDevices().collect { d ->
+        String id = d.id.toString()
+        [id: id, name: d.displayName, room: rooms[id] ?: "Unassigned", kind: "shade", sw: d.currentValue("windowShade"),
+         level: toInt(d.currentValue("position")), staged: null, canPrestage: false, pending: null]
     }
 }
 
@@ -646,7 +686,7 @@ private Map roomLookup() {
         logDebug "getRooms() unavailable: ${e.message}"
     }
     if (!m) {
-        ((settings.lights ?: []) + switchDevices()).each { d ->
+        ((settings.lights ?: []) + switchDevices() + shadeDevices()).each { d ->
             try {
                 def rn = d.getRoomName()
                 if (rn) m[d.id.toString()] = rn
@@ -658,8 +698,9 @@ private Map roomLookup() {
 
 private Map sanitizeTimeline(def tl, int version) {
     if (!(tl instanceof Map) || !(tl.schedules instanceof List) || !tl.schedules) return [error: "Missing schedules"]
-    Set allowed = ((settings.lights ?: []) + switchDevices()).collect { it.id.toString() } as Set
+    Set allowed = ((settings.lights ?: []) + switchDevices() + shadeDevices()).collect { it.id.toString() } as Set
     Set switchOnly = switchDevices().collect { it.id.toString() } as Set
+    Set shadeIds = shadeDevices().collect { it.id.toString() } as Set
     Set seenSlots = [] as Set
     Set seenScheds = [] as Set
     List out = []
@@ -669,13 +710,13 @@ private Map sanitizeTimeline(def tl, int version) {
         if (!(id ==~ /[A-Za-z0-9_-]{1,40}/) || seenScheds.contains(id)) return
         seenScheds << id
         String name = (sc.name ?: "").toString().trim().take(40) ?: "Schedule"
-        out << [id: id, name: name, days: normDays(sc.days), slots: sanitizeSlots(sc.slots, allowed, switchOnly, seenSlots)]
+        out << [id: id, name: name, days: normDays(sc.days), slots: sanitizeSlots(sc.slots, allowed, switchOnly, shadeIds, seenSlots)]
     }
     if (!out) return [error: "Missing schedules"]
     return [version: version, schedules: out]
 }
 
-private List sanitizeSlots(def slots, Set allowed, Set switchOnly, Set seen) {
+private List sanitizeSlots(def slots, Set allowed, Set switchOnly, Set shadeIds, Set seen) {
     List out = []
     if (!(slots instanceof List)) return out
     slots.each { s ->
@@ -699,6 +740,7 @@ private List sanitizeSlots(def slots, Set allowed, Set switchOnly, Set seen) {
                 if (!allowed.contains(dev) || !(r instanceof Map)) return
                 String p = POWER_MODES.contains(r.power) ? r.power : ""
                 String l = LEVEL_MODES.contains(r.level) && !switchOnly.contains(dev) ? r.level : ""
+                if (p && shadeIds.contains(dev)) l = ""   // a shade either opens/closes or moves to a position
                 if (!p && !l) return
                 rules[dev] = [power: p, level: l, value: l ? clampLevel(toInt(r.value) ?: 50) : null]
             }
@@ -892,6 +934,12 @@ private Map findSlot(String id) {
 private List switchDevices() {
     Set dimmers = (settings.lights ?: []).collect { it.id.toString() } as Set
     return (settings.switches ?: []).findAll { !dimmers.contains(it.id.toString()) }
+}
+
+/** Selected window shades, minus any device that is also selected as a dimmer or switch. */
+private List shadeDevices() {
+    Set taken = ((settings.lights ?: []) + (settings.switches ?: [])).collect { it.id.toString() } as Set
+    return (settings.shades ?: []).findAll { !taken.contains(it.id.toString()) }
 }
 
 private Map lightsById() {
